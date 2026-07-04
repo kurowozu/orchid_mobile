@@ -1,0 +1,109 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database (replacing SQL Server for simplicity)
+  postgres:
+    image: postgres:15-alpine
+    container_name: orchid-postgres
+    environment:
+      POSTGRES_USER: orchid
+      POSTGRES_PASSWORD: orchid123
+      POSTGRES_DB: orchid_aiot
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orchid -d orchid_aiot"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # InfluxDB for time-series data
+  influxdb:
+    image: influxdb:2.7
+    container_name: orchid-influxdb
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: admin
+      DOCKER_INFLUXDB_INIT_PASSWORD: admin123456
+      DOCKER_INFLUXDB_INIT_ORG: orchid-org
+      DOCKER_INFLUXDB_INIT_BUCKET: orchid_sensors
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: orchid-influxdb-token-2024
+    volumes:
+      - influxdb_data:/var/lib/influxdb2
+      - influxdb_config:/etc/influxdb2
+    ports:
+      - "8086:8086"
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Mosquitto MQTT Broker
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: orchid-mosquitto
+    volumes:
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+      - ./mosquitto/config:/mosquitto/config
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -t '$$SYS/#' -C 1 -i healthcheck -W 3"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # FastAPI Backend
+  backend:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: orchid-backend
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://orchid:orchid123@postgres:5432/orchid_aiot
+      - INFLUXDB_URL=http://influxdb:8086
+      - INFLUXDB_TOKEN=orchid-influxdb-token-2024
+      - INFLUXDB_ORG=orchid-org
+      - INFLUXDB_BUCKET=orchid_sensors
+      - MQTT_HOST=mosquitto
+      - MQTT_PORT=1883
+      - JWT_SECRET_KEY=orchid-super-secret-key-2024
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      influxdb:
+        condition: service_healthy
+      mosquitto:
+        condition: service_healthy
+    volumes:
+      - ./server:/app
+    command: uvicorn app.main:socket_app --host 0.0.0.0 --port 8000 --reload
+
+  # IoT Simulator (optional - for testing without real hardware)
+  simulator:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: orchid-simulator
+    environment:
+      - MQTT_HOST=mosquitto
+      - MQTT_PORT=1883
+    depends_on:
+      - mosquitto
+    command: python simulator.py
+    profiles:
+      - simulator
+
+volumes:
+  postgres_data:
+  influxdb_data:
+  influxdb_config:
+  mosquitto_data:
+  mosquitto_log:
